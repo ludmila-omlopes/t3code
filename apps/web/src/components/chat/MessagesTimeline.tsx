@@ -67,6 +67,8 @@ import {
 } from "./userMessageTerminalContexts";
 import { SkillInlineText } from "./SkillInlineText";
 import { formatWorkspaceRelativePath } from "../../filePathDisplay";
+import { type MarkdownFileLinkMeta } from "../../markdown-links";
+import { splitPathAndPosition } from "../../terminal-links";
 
 // ---------------------------------------------------------------------------
 // Context — shared state consumed by every row component via Context.
@@ -406,9 +408,71 @@ function RevertUserMessageButton({ messageId }: { messageId: MessageId }) {
   );
 }
 
+function normalizeFilePathForCompare(pathValue: string): string {
+  return pathValue
+    .replaceAll("\\", "/")
+    .replace(/^\/([A-Za-z]:\/)/, "$1")
+    .toLowerCase();
+}
+
+function stripLeadingProjectPath(pathValue: string, cwd: string | undefined): string {
+  const normalizedPath = pathValue.replaceAll("\\", "/").replace(/^\/([A-Za-z]:\/)/, "$1");
+  if (!cwd) return normalizedPath.replace(/^\.\/+/, "");
+
+  const normalizedCwd = cwd.replaceAll("\\", "/").replace(/[\\/]+$/, "");
+  const pathForCompare = normalizeFilePathForCompare(normalizedPath);
+  const cwdForCompare = normalizeFilePathForCompare(normalizedCwd);
+  const cwdPrefix = `${cwdForCompare}/`;
+  if (pathForCompare.startsWith(cwdPrefix)) {
+    return normalizedPath.slice(normalizedCwd.length + 1);
+  }
+  return normalizedPath.replace(/^\.\/+/, "");
+}
+
+function resolveTurnDiffFilePath(
+  meta: MarkdownFileLinkMeta,
+  turnSummary: TurnDiffSummary | undefined,
+  cwd: string | undefined,
+): string | null {
+  if (!turnSummary) return null;
+
+  const { path } = splitPathAndPosition(meta.targetPath);
+  const candidates = [
+    meta.filePath,
+    path,
+    stripLeadingProjectPath(meta.filePath, cwd),
+    stripLeadingProjectPath(path, cwd),
+  ].reduce<Set<string>>((set, candidate) => {
+    set.add(normalizeFilePathForCompare(candidate));
+    return set;
+  }, new Set());
+
+  const matchedFile = turnSummary.files.find((file) =>
+    candidates.has(normalizeFilePathForCompare(file.path)),
+  );
+  return matchedFile?.path ?? null;
+}
+
 function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" }> }) {
   const ctx = use(TimelineRowCtx);
+  const { markdownCwd, onOpenTurnDiff } = ctx;
   const messageText = row.message.text || (row.message.streaming ? "" : "(empty response)");
+  const shouldRenderFileLink = useCallback(
+    (meta: MarkdownFileLinkMeta) =>
+      resolveTurnDiffFilePath(meta, row.assistantTurnDiffSummary, markdownCwd) !== null,
+    [markdownCwd, row.assistantTurnDiffSummary],
+  );
+  const handleOpenFileLink = useCallback(
+    (meta: MarkdownFileLinkMeta) => {
+      const filePath = resolveTurnDiffFilePath(meta, row.assistantTurnDiffSummary, markdownCwd);
+      if (!filePath || !row.assistantTurnDiffSummary) {
+        return;
+      }
+
+      onOpenTurnDiff(row.assistantTurnDiffSummary.turnId, filePath);
+    },
+    [markdownCwd, onOpenTurnDiff, row.assistantTurnDiffSummary],
+  );
 
   return (
     <>
@@ -421,6 +485,8 @@ function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "mess
           cwd={ctx.markdownCwd}
           isStreaming={Boolean(row.message.streaming)}
           skills={ctx.skills}
+          shouldRenderFileLink={shouldRenderFileLink}
+          onOpenFileLink={handleOpenFileLink}
         />
         <AssistantChangedFilesSection
           turnSummary={row.assistantTurnDiffSummary}

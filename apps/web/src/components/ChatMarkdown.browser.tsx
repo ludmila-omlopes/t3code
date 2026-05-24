@@ -4,15 +4,18 @@ import { page } from "vitest/browser";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
 
-const { openInPreferredEditorMock, readLocalApiMock } = vi.hoisted(() => ({
+const { contextMenuShowMock, openInPreferredEditorMock, readLocalApiMock } = vi.hoisted(() => ({
+  contextMenuShowMock: vi.fn(async () => "open"),
   openInPreferredEditorMock: vi.fn(async () => "vscode"),
   readLocalApiMock: vi.fn(() => ({
+    contextMenu: { show: contextMenuShowMock },
     server: { getConfig: vi.fn(async () => ({ availableEditors: ["vscode"] })) },
     shell: { openInEditor: vi.fn(async () => undefined) },
   })),
 }));
 
-vi.mock("../editorPreferences", () => ({
+vi.mock("../editorPreferences", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../editorPreferences")>()),
   openInPreferredEditor: openInPreferredEditorMock,
 }));
 
@@ -27,6 +30,7 @@ import ChatMarkdown from "./ChatMarkdown";
 
 describe("ChatMarkdown", () => {
   afterEach(() => {
+    contextMenuShowMock.mockClear();
     openInPreferredEditorMock.mockClear();
     readLocalApiMock.mockClear();
     localStorage.clear();
@@ -134,6 +138,101 @@ describe("ChatMarkdown", () => {
       await expect.element(link).toBeInTheDocument();
       await expect.element(link).toHaveAttribute("href", "https://openai.com/docs");
       await expect.element(link).toHaveAttribute("target", "_blank");
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it("renders inline code file paths as clickable file links", async () => {
+    const onOpenFileLink = vi.fn();
+    const screen = await render(
+      <ChatMarkdown
+        text="Updated `src/components/ChatMarkdown.tsx`."
+        cwd="/repo/project"
+        onOpenFileLink={onOpenFileLink}
+      />,
+    );
+
+    try {
+      const link = page.getByRole("link", { name: "src/components/ChatMarkdown.tsx" });
+      await expect.element(link).toBeInTheDocument();
+      await expect
+        .element(link)
+        .toHaveAttribute("href", "/repo/project/src/components/ChatMarkdown.tsx");
+
+      await link.click();
+
+      expect(onOpenFileLink).toHaveBeenCalledWith(
+        expect.objectContaining({
+          targetPath: "/repo/project/src/components/ChatMarkdown.tsx",
+          filePath: "/repo/project/src/components/ChatMarkdown.tsx",
+        }),
+      );
+      expect(openInPreferredEditorMock).not.toHaveBeenCalled();
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it("opens assistant file links in the editor from the context menu when an editor is selected", async () => {
+    localStorage.setItem("t3code:last-open-target", JSON.stringify("vscode"));
+    const onOpenFileLink = vi.fn();
+    const screen = await render(
+      <ChatMarkdown
+        text="Updated `src/components/ChatMarkdown.tsx`."
+        cwd="/repo/project"
+        onOpenFileLink={onOpenFileLink}
+      />,
+    );
+
+    try {
+      const link = page.getByRole("link", { name: "src/components/ChatMarkdown.tsx" });
+      await link.click({ button: "right" });
+
+      await vi.waitFor(() => {
+        expect(contextMenuShowMock).toHaveBeenCalledWith(
+          expect.arrayContaining([expect.objectContaining({ label: "Open in editor" })]),
+          expect.anything(),
+        );
+        expect(openInPreferredEditorMock).toHaveBeenCalledWith(
+          expect.anything(),
+          "/repo/project/src/components/ChatMarkdown.tsx",
+        );
+      });
+      expect(onOpenFileLink).not.toHaveBeenCalled();
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it("labels assistant file link context menu opens as file tree when file tree is selected", async () => {
+    localStorage.setItem("t3code:last-open-target", JSON.stringify("file-tree"));
+    const onOpenFileLink = vi.fn();
+    const screen = await render(
+      <ChatMarkdown
+        text="Updated `src/components/ChatMarkdown.tsx`."
+        cwd="/repo/project"
+        onOpenFileLink={onOpenFileLink}
+      />,
+    );
+
+    try {
+      const link = page.getByRole("link", { name: "src/components/ChatMarkdown.tsx" });
+      await link.click({ button: "right" });
+
+      await vi.waitFor(() => {
+        expect(contextMenuShowMock).toHaveBeenCalledWith(
+          expect.arrayContaining([expect.objectContaining({ label: "Open in file tree" })]),
+          expect.anything(),
+        );
+        expect(onOpenFileLink).toHaveBeenCalledWith(
+          expect.objectContaining({
+            targetPath: "/repo/project/src/components/ChatMarkdown.tsx",
+            filePath: "/repo/project/src/components/ChatMarkdown.tsx",
+          }),
+        );
+      });
+      expect(openInPreferredEditorMock).not.toHaveBeenCalled();
     } finally {
       await screen.unmount();
     }

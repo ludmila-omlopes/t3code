@@ -1,7 +1,12 @@
 import { EditorId, type ResolvedKeybindingsConfig } from "@t3tools/contracts";
 import { memo, useCallback, useEffect, useMemo } from "react";
 import { isOpenFavoriteEditorShortcut, shortcutLabelForCommand } from "../../keybindings";
-import { usePreferredEditor } from "../../editorPreferences";
+import {
+  FILE_TREE_OPEN_TARGET_ID,
+  type OpenTargetId,
+  isEditorOpenTarget,
+  usePreferredOpenTarget,
+} from "../../editorPreferences";
 import { ChevronDownIcon, FolderClosedIcon } from "lucide-react";
 import { Button } from "../ui/button";
 import { Group, GroupSeparator } from "../ui/group";
@@ -35,7 +40,12 @@ import { isMacPlatform, isWindowsPlatform } from "~/lib/utils";
 import { readLocalApi } from "~/localApi";
 
 const resolveOptions = (platform: string, availableEditors: ReadonlyArray<EditorId>) => {
-  const baseOptions: ReadonlyArray<{ label: string; Icon: Icon; value: EditorId }> = [
+  const baseOptions: ReadonlyArray<{ label: string; Icon: Icon; value: OpenTargetId }> = [
+    {
+      label: "File tree",
+      Icon: FolderClosedIcon,
+      value: FILE_TREE_OPEN_TARGET_ID,
+    },
     {
       label: "Cursor",
       Icon: CursorIcon,
@@ -146,7 +156,10 @@ const resolveOptions = (platform: string, availableEditors: ReadonlyArray<Editor
       value: "file-manager",
     },
   ];
-  return baseOptions.filter((option) => availableEditors.includes(option.value));
+  return baseOptions.filter(
+    (option) =>
+      option.value === FILE_TREE_OPEN_TARGET_ID || availableEditors.includes(option.value),
+  );
 };
 
 export const OpenInPicker = memo(function OpenInPicker({
@@ -158,23 +171,25 @@ export const OpenInPicker = memo(function OpenInPicker({
   availableEditors: ReadonlyArray<EditorId>;
   openInCwd: string | null;
 }) {
-  const [preferredEditor, setPreferredEditor] = usePreferredEditor(availableEditors);
+  const [preferredOpenTarget, setPreferredOpenTarget] = usePreferredOpenTarget(availableEditors);
   const options = useMemo(
     () => resolveOptions(navigator.platform, availableEditors),
     [availableEditors],
   );
-  const primaryOption = options.find(({ value }) => value === preferredEditor) ?? null;
+  const primaryEditor =
+    preferredOpenTarget && isEditorOpenTarget(preferredOpenTarget) ? preferredOpenTarget : null;
+  const primaryOption = options.find(({ value }) => value === primaryEditor) ?? null;
 
   const openInEditor = useCallback(
-    (editorId: EditorId | null) => {
+    (openTarget: OpenTargetId | null) => {
       const api = readLocalApi();
-      if (!api || !openInCwd) return;
-      const editor = editorId ?? preferredEditor;
-      if (!editor) return;
-      void api.shell.openInEditor(openInCwd, editor);
-      setPreferredEditor(editor);
+      const target = openTarget ?? preferredOpenTarget;
+      if (!target) return;
+      setPreferredOpenTarget(target);
+      if (!api || !openInCwd || !isEditorOpenTarget(target)) return;
+      void api.shell.openInEditor(openInCwd, target);
     },
-    [preferredEditor, openInCwd, setPreferredEditor],
+    [preferredOpenTarget, openInCwd, setPreferredOpenTarget],
   );
 
   const openFavoriteEditorShortcutLabel = useMemo(
@@ -187,22 +202,22 @@ export const OpenInPicker = memo(function OpenInPicker({
       const api = readLocalApi();
       if (!isOpenFavoriteEditorShortcut(e, keybindings)) return;
       if (!api || !openInCwd) return;
-      if (!preferredEditor) return;
+      if (!isEditorOpenTarget(preferredOpenTarget)) return;
 
       e.preventDefault();
-      void api.shell.openInEditor(openInCwd, preferredEditor);
+      void api.shell.openInEditor(openInCwd, preferredOpenTarget);
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [preferredEditor, keybindings, openInCwd]);
+  }, [preferredOpenTarget, keybindings, openInCwd]);
 
   return (
     <Group aria-label="Subscription actions">
       <Button
         size="xs"
         variant="outline"
-        disabled={!preferredEditor || !openInCwd}
-        onClick={() => openInEditor(preferredEditor)}
+        disabled={!primaryEditor || !openInCwd}
+        onClick={() => openInEditor(primaryEditor)}
       >
         {primaryOption?.Icon && <primaryOption.Icon aria-hidden="true" className="size-3.5" />}
         <span className="sr-only @3xl/header-actions:not-sr-only @3xl/header-actions:ml-0.5">
@@ -220,9 +235,11 @@ export const OpenInPicker = memo(function OpenInPicker({
             <MenuItem key={value} onClick={() => openInEditor(value)}>
               <Icon aria-hidden="true" className="text-muted-foreground" />
               {label}
-              {value === preferredEditor && openFavoriteEditorShortcutLabel && (
-                <MenuShortcut>{openFavoriteEditorShortcutLabel}</MenuShortcut>
-              )}
+              {value === preferredOpenTarget &&
+                isEditorOpenTarget(value) &&
+                openFavoriteEditorShortcutLabel && (
+                  <MenuShortcut>{openFavoriteEditorShortcutLabel}</MenuShortcut>
+                )}
             </MenuItem>
           ))}
         </MenuPopup>

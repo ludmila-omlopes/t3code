@@ -23,12 +23,18 @@ import { VscodeEntryIcon } from "./chat/VscodeEntryIcon";
 import { renderSkillInlineMarkdownChildren } from "./chat/SkillInlineText";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
 import { stackedThreadToast, toastManager } from "./ui/toast";
-import { openInPreferredEditor } from "../editorPreferences";
+import {
+  FILE_TREE_OPEN_TARGET_ID,
+  isEditorOpenTarget,
+  openInPreferredEditor,
+  usePreferredFileLinkOpenTarget,
+} from "../editorPreferences";
 import { resolveDiffThemeName, type DiffThemeName } from "../lib/diffRendering";
 import { fnv1a32 } from "../lib/diffRendering";
 import { LRUCache } from "../lib/lruCache";
 import { useTheme } from "../hooks/useTheme";
 import {
+  type MarkdownFileLinkMeta,
   normalizeMarkdownLinkDestination,
   resolveMarkdownFileLinkMeta,
   rewriteMarkdownFileUriHref,
@@ -62,6 +68,8 @@ interface ChatMarkdownProps {
   cwd: string | undefined;
   isStreaming?: boolean;
   skills?: ReadonlyArray<Pick<ServerProviderSkill, "name" | "displayName">>;
+  shouldRenderFileLink?: (meta: MarkdownFileLinkMeta) => boolean;
+  onOpenFileLink?: (meta: MarkdownFileLinkMeta) => void;
 }
 
 const EMPTY_MARKDOWN_SKILLS: ReadonlyArray<Pick<ServerProviderSkill, "name" | "displayName">> = [];
@@ -89,7 +97,10 @@ function nodeToPlainText(node: ReactNode): string {
   if (Array.isArray(node)) {
     return node.map((child) => nodeToPlainText(child)).join("");
   }
-  if (isValidElement<{ children?: ReactNode }>(node)) {
+  if (isValidElement<{ children?: ReactNode; text?: string }>(node)) {
+    if (typeof node.props.text === "string") {
+      return node.props.text;
+    }
     return nodeToPlainText(node.props.children);
   }
   return "";
@@ -283,6 +294,7 @@ interface MarkdownFileLinkProps {
   filePath: string;
   label: string;
   theme: "light" | "dark";
+  onOpenFileLink?: ((meta: MarkdownFileLinkMeta) => void) | undefined;
   className?: string | undefined;
 }
 
@@ -374,9 +386,21 @@ const MarkdownFileLink = memo(function MarkdownFileLink({
   filePath,
   label,
   theme,
+  onOpenFileLink,
   className,
 }: MarkdownFileLinkProps) {
-  const handleOpen = useCallback(() => {
+  const preferredFileLinkOpenTarget = usePreferredFileLinkOpenTarget(Boolean(onOpenFileLink));
+  const openInFileTree = useCallback(() => {
+    if (!onOpenFileLink) return false;
+    onOpenFileLink({
+      filePath,
+      targetPath,
+      displayPath,
+      basename: label.split(" · ")[0] ?? label,
+    });
+    return true;
+  }, [displayPath, filePath, label, onOpenFileLink, targetPath]);
+  const openInEditor = useCallback(() => {
     const api = readLocalApi();
     if (!api) {
       toastManager.add({
@@ -396,6 +420,26 @@ const MarkdownFileLink = memo(function MarkdownFileLink({
       );
     });
   }, [targetPath]);
+  const handleOpen = useCallback(() => {
+    if (preferredFileLinkOpenTarget === FILE_TREE_OPEN_TARGET_ID && openInFileTree()) {
+      return;
+    }
+    if (!isEditorOpenTarget(preferredFileLinkOpenTarget) && openInFileTree()) {
+      return;
+    }
+    openInEditor();
+  }, [openInEditor, openInFileTree, preferredFileLinkOpenTarget]);
+  const handleOpenMenuAction = useCallback(() => {
+    if (preferredFileLinkOpenTarget === FILE_TREE_OPEN_TARGET_ID) {
+      openInFileTree();
+      return;
+    }
+    openInEditor();
+  }, [openInEditor, openInFileTree, preferredFileLinkOpenTarget]);
+  const openMenuLabel =
+    preferredFileLinkOpenTarget === FILE_TREE_OPEN_TARGET_ID
+      ? "Open in file tree"
+      : "Open in editor";
 
   const handleCopy = useCallback((value: string, title: string) => {
     if (typeof window === "undefined" || !navigator.clipboard?.writeText) {
@@ -439,7 +483,7 @@ const MarkdownFileLink = memo(function MarkdownFileLink({
 
       const clicked = await api.contextMenu.show(
         [
-          { id: "open", label: "Open in editor" },
+          { id: "open", label: openMenuLabel },
           { id: "copy-relative", label: "Copy relative path" },
           { id: "copy-full", label: "Copy full path" },
         ] as const,
@@ -447,7 +491,7 @@ const MarkdownFileLink = memo(function MarkdownFileLink({
       );
 
       if (clicked === "open") {
-        handleOpen();
+        handleOpenMenuAction();
         return;
       }
       if (clicked === "copy-relative") {
@@ -458,7 +502,7 @@ const MarkdownFileLink = memo(function MarkdownFileLink({
         handleCopy(targetPath, "Full path");
       }
     },
-    [displayPath, handleCopy, handleOpen, targetPath],
+    [displayPath, handleCopy, handleOpenMenuAction, openMenuLabel, targetPath],
   );
 
   return (
@@ -508,6 +552,7 @@ function areMarkdownFileLinkPropsEqual(
     previous.filePath === next.filePath &&
     previous.label === next.label &&
     previous.theme === next.theme &&
+    previous.onOpenFileLink === next.onOpenFileLink &&
     previous.className === next.className
   );
 }
@@ -517,6 +562,8 @@ function ChatMarkdown({
   cwd,
   isStreaming = false,
   skills = EMPTY_MARKDOWN_SKILLS,
+  shouldRenderFileLink,
+  onOpenFileLink,
 }: ChatMarkdownProps) {
   const { resolvedTheme } = useTheme();
   const diffThemeName = resolveDiffThemeName(resolvedTheme);
@@ -556,6 +603,9 @@ function ChatMarkdown({
         if (!fileLinkMeta) {
           return <a {...props} href={href} target="_blank" rel="noopener noreferrer" />;
         }
+        if (shouldRenderFileLink?.(fileLinkMeta) === false) {
+          return <span className={props.className}>{props.children}</span>;
+        }
 
         const parentSuffix = fileLinkParentSuffixByPath.get(fileLinkMeta.filePath);
         const labelParts = [fileLinkMeta.basename];
@@ -576,7 +626,36 @@ function ChatMarkdown({
             filePath={fileLinkMeta.filePath}
             label={labelParts.join(" · ")}
             theme={resolvedTheme}
+            onOpenFileLink={onOpenFileLink}
             className={props.className}
+          />
+        );
+      },
+      code({ node: _node, className, children, ...props }) {
+        const codeText = nodeToPlainText(children).trim();
+        const normalizedCodeHref = normalizeMarkdownLinkHrefKey(codeText);
+        const fileLinkMeta =
+          !className && codeText.length > 0 && !codeText.includes("\n")
+            ? (markdownFileLinkMetaByHref.get(normalizedCodeHref) ??
+              resolveMarkdownFileLinkMeta(normalizedCodeHref, cwd))
+            : null;
+        if (!fileLinkMeta || shouldRenderFileLink?.(fileLinkMeta) === false) {
+          return (
+            <code className={className} {...props}>
+              {children}
+            </code>
+          );
+        }
+
+        return (
+          <MarkdownFileLink
+            href={fileLinkMeta.targetPath}
+            targetPath={fileLinkMeta.targetPath}
+            displayPath={fileLinkMeta.displayPath}
+            filePath={fileLinkMeta.filePath}
+            label={codeText}
+            theme={resolvedTheme}
+            onOpenFileLink={onOpenFileLink}
           />
         );
       },
@@ -603,10 +682,13 @@ function ChatMarkdown({
       },
     }),
     [
+      cwd,
       diffThemeName,
       fileLinkParentSuffixByPath,
       isStreaming,
       markdownFileLinkMetaByHref,
+      onOpenFileLink,
+      shouldRenderFileLink,
       resolvedTheme,
       skills,
     ],

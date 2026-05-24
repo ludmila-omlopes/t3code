@@ -1,6 +1,6 @@
 import "../../index.css";
 
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId, MessageId, TurnId } from "@t3tools/contracts";
 import { createRef } from "react";
 import type { LegendListRef } from "@legendapp/list/react";
 import { page } from "vitest/browser";
@@ -257,6 +257,112 @@ describe("MessagesTimeline", () => {
 
       const messageBody = document.querySelector("[data-user-message-body='true']");
       expect(messageBody?.getAttribute("data-user-message-collapsed")).toBe("true");
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it("opens the matching turn diff when an assistant inline file path is clicked", async () => {
+    const onOpenTurnDiff = vi.fn();
+    const turnId = TurnId.make("turn-1");
+
+    const screen = await render(
+      <MessagesTimeline
+        {...buildProps()}
+        markdownCwd="/repo/project"
+        onOpenTurnDiff={onOpenTurnDiff}
+        turnDiffSummaryByAssistantMessageId={
+          new Map([
+            [
+              MessageId.make("assistant-1"),
+              {
+                turnId,
+                completedAt: "2026-04-13T12:00:00.000Z",
+                files: [
+                  {
+                    path: "src/components/ChatMarkdown.tsx",
+                    additions: 3,
+                    deletions: 1,
+                  },
+                ],
+              },
+            ],
+          ])
+        }
+        timelineEntries={[
+          {
+            id: "entry-1",
+            kind: "message",
+            createdAt: "2026-04-13T12:00:00.000Z",
+            message: {
+              id: MessageId.make("assistant-1"),
+              role: "assistant",
+              text: "Updated `src/components/ChatMarkdown.tsx`.",
+              createdAt: "2026-04-13T12:00:00.000Z",
+              streaming: false,
+            },
+          },
+        ]}
+      />,
+    );
+
+    try {
+      await page.getByRole("link", { name: "src/components/ChatMarkdown.tsx" }).click();
+
+      expect(onOpenTurnDiff).toHaveBeenCalledWith(turnId, "src/components/ChatMarkdown.tsx");
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it("renders unmatched assistant inline file paths as plain code", async () => {
+    const onOpenTurnDiff = vi.fn();
+    const turnId = TurnId.make("turn-1");
+
+    const screen = await render(
+      <MessagesTimeline
+        {...buildProps()}
+        markdownCwd="/repo/project"
+        onOpenTurnDiff={onOpenTurnDiff}
+        turnDiffSummaryByAssistantMessageId={
+          new Map([
+            [
+              MessageId.make("assistant-1"),
+              {
+                turnId,
+                completedAt: "2026-04-13T12:00:00.000Z",
+                files: [
+                  {
+                    path: "helpers/cli.py",
+                    additions: 3,
+                    deletions: 1,
+                  },
+                ],
+              },
+            ],
+          ])
+        }
+        timelineEntries={[
+          {
+            id: "entry-1",
+            kind: "message",
+            createdAt: "2026-04-13T12:00:00.000Z",
+            message: {
+              id: MessageId.make("assistant-1"),
+              role: "assistant",
+              text: "Documented `README.md` and changed `helpers/cli.py`.",
+              createdAt: "2026-04-13T12:00:00.000Z",
+              streaming: false,
+            },
+          },
+        ]}
+      />,
+    );
+
+    try {
+      await expect.element(page.getByText("README.md", { exact: true })).toBeInTheDocument();
+      await expect.element(page.getByRole("link", { name: "README.md" })).not.toBeInTheDocument();
+      await expect.element(page.getByRole("link", { name: "helpers/cli.py" })).toBeInTheDocument();
     } finally {
       await screen.unmount();
     }
